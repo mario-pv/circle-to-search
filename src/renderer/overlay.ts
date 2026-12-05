@@ -64,7 +64,7 @@ bridge.onInit((payload) => {
     shotCanvas.height = shot.naturalHeight;
     shotCtx.drawImage(shot, 0, 0);
     document.body.classList.add('ready');
-    void loadTextMap(); // background OCR: makes on-screen text selectable
+    // Capture stays local until a selection is made.
   };
   shot.onerror = (e) => console.log('overlay: shot FAILED to load', String(e));
   shot.src = URL.createObjectURL(blob);
@@ -552,7 +552,7 @@ function finalizeSelection(pts: Point[]) {
 
 // OCR bboxes from cropRegion output are relative to this padded origin;
 // renderTranslations reverses it when placing translation divs.
-const CROP_PAD = 4;
+const CROP_PAD = 0;
 
 function cropRegion(box: Rect): Promise<ArrayBuffer> {
   const s = pxScale();
@@ -577,7 +577,7 @@ function fullScreenBox(): Rect {
   return { x: 0, y: 0, w: innerWidth, h: innerHeight };
 }
 
-const selectionBox = () => (selection ? bboxOf(selection) : fullScreenBox());
+const selectionBox = () => (selection ? bboxOf(selection) : null);
 
 /* ---------- actions ---------- */
 
@@ -600,6 +600,7 @@ async function searchInSheet(go: (rect: Rect) => Promise<void>) {
 
 async function runSearch() {
   const box = selectionBox();
+  if (!box) return;
   await searchInSheet(async (rect) => {
     const png = await cropRegion(box);
     await bridge.lensSearch(png, rect);
@@ -609,6 +610,7 @@ async function runSearch() {
 async function runTranslate() {
   if (busy || !init) return;
   const region = selectionBox();
+  if (!region) return;
   setBusy(true, 'Translating…');
   try {
     const png = await cropRegion(region);

@@ -14,6 +14,7 @@ import {
   WebContentsView
 } from 'electron';
 import path from 'node:path';
+import {browserSearch} from './browser-search';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lensUploadRequest, stripSearchCookies } from './lens';
@@ -41,7 +42,7 @@ let activeShortcut = '';
 let hotkeyHelper: ChildProcess | null = null;
 let lastHotkeyAt = 0;
 
-const FALLBACK_SHORTCUT = 'Control+Shift+Space';
+const FALLBACK_SHORTCUT = 'Control+Shift+F9';
 
 async function captureDisplayUnderCursor() {
   const point = screen.getCursorScreenPoint();
@@ -84,8 +85,22 @@ function openSheetView(win: BrowserWindow, rect: SheetRect): WebContentsView {
   if (!sheetView || sheetView.webContents.isDestroyed()) {
     const view = new WebContentsView();
     sheetView = view;
+    // Never host Google account entry in the embedded results view.
+    const handOffAccount = (target: string) => {
+      let u: URL;
+      try { u = new URL(target); } catch { return false; }
+      if (u.origin !== 'https://accounts.google.com') return false;
+      setImmediate(() => { if (sheetView === view) openExternalAndCloseOverlay(target); });
+      return true;
+    };
+    view.webContents.on('will-navigate', event => {
+      if (handOffAccount(event.url)) event.preventDefault();
+    });
+    view.webContents.on('will-redirect', event => {
+      if (event.isMainFrame && handOffAccount(event.url)) event.preventDefault();
+    });
     view.webContents.setWindowOpenHandler(({ url: target }) => {
-      openExternalAndCloseOverlay(target);
+      if (!handOffAccount(target)) openExternalAndCloseOverlay(target);
       return { action: 'deny' };
     });
     const v = view as unknown as { setBorderRadius?: (r: number) => void };
@@ -302,7 +317,8 @@ function setupIpc() {
   ipcMain.handle('lens:search', async (e, png: Uint8Array, rect: SheetRect) => {
     const win = senderWindow(e);
     if (!win) return;
-    await showResultsInSheet(win, Buffer.from(png), rect);
+    await browserSearch(Buffer.from(png), url => shell.openExternal(url));
+    if (win === overlay) closeOverlay();
   });
   ipcMain.on('sheet:close', () => closeSheet());
   ipcMain.on('text:copy', (_e, text: string) => {
@@ -358,7 +374,7 @@ if (!gotLock) {
     stripSearchCookies(session.defaultSession);
     setupLoopbackAudio();
     setupIpc();
-    registerShortcut();
+    registerFallbackShortcut();
     updateTray();
     console.log('Sircle to Search ready.');
   });
