@@ -21,8 +21,8 @@ export interface SheetRect {
 const bridge = {
   onInit: (cb: (init: OverlayInit) => void) =>
     ipcRenderer.on('overlay:init', (_e, payload: OverlayInit) => cb(payload)),
-  lensSearch: (png: ArrayBuffer, rect: SheetRect): Promise<void> =>
-    ipcRenderer.invoke('lens:search', new Uint8Array(png), rect),
+  lensSearch: (png: ArrayBuffer): Promise<'browser' | 'clipboard' | 'cancelled'> =>
+    ipcRenderer.invoke('lens:search', new Uint8Array(png)),
   sheetClose: () => ipcRenderer.send('sheet:close'),
   musicMode: (on: boolean) => ipcRenderer.send('music:mode', on),
   copyText: (text: string) => ipcRenderer.send('text:copy', text),

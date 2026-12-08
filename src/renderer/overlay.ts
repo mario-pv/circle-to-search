@@ -601,10 +601,20 @@ async function searchInSheet(go: (rect: Rect) => Promise<void>) {
 async function runSearch() {
   const box = selectionBox();
   if (!box) return;
-  await searchInSheet(async (rect) => {
-    const png = await cropRegion(box);
-    await bridge.lensSearch(png, rect);
-  });
+  if (busy) return;
+  setBusy(true, 'Opening Google Lens…');
+  try {
+    const result = await bridge.lensSearch(await cropRegion(box));
+    if (result === 'clipboard') {
+      showToast('Search unavailable. Crop copied to clipboard.');
+      setTimeout(closeOverlay, 1200);
+      return;
+    }
+  } catch (err) {
+    console.error(err);
+    showToast('Could not search or copy this crop.');
+  }
+  setBusy(false);
 }
 
 async function runTranslate() {

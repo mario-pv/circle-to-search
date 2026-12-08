@@ -7,6 +7,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  net,
   screen,
   session,
   shell,
@@ -14,7 +15,7 @@ import {
   WebContentsView
 } from 'electron';
 import path from 'node:path';
-import {browserSearch} from './browser-search';
+import { searchWithFallback } from './browser-search';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lensUploadRequest, stripSearchCookies } from './lens';
@@ -69,7 +70,7 @@ function closeSheet() {
 
 function closeOverlay() {
   closeSheet();
-  if (overlay && !overlay.isDestroyed()) overlay.close();
+  if (overlay && !overlay.isDestroyed()) overlay.destroy();
   overlay = null;
 }
 
@@ -179,6 +180,8 @@ async function toggleOverlay() {
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setMenu(null);
   win.setBounds(display.bounds);
+  win.on('unresponsive', () => { if (win === overlay) closeOverlay(); });
+  win.webContents.on('render-process-gone', () => { if (win === overlay) closeOverlay(); });
   win.on('closed', () => {
     if (overlay === win) {
       overlay = null;
@@ -314,11 +317,29 @@ function senderWindow(e: { sender: Electron.WebContents }): BrowserWindow | null
 }
 
 function setupIpc() {
-  ipcMain.handle('lens:search', async (e, png: Uint8Array, rect: SheetRect) => {
+  ipcMain.handle('lens:search', async (e, png: Uint8Array) => {
     const win = senderWindow(e);
-    if (!win) return;
-    await browserSearch(Buffer.from(png), url => shell.openExternal(url));
-    if (win === overlay) closeOverlay();
+    if (!win || win !== overlay) return 'cancelled';
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    win.once('closed', cancel);
+    try {
+      const result = await searchWithFallback(Buffer.from(png), {
+        probe: async (signal) => net.isOnline() && (await net.fetch('https://www.google.com/generate_204', {
+          signal, credentials: 'omit', cache: 'no-store', redirect: 'error'
+        })).status === 204,
+        open: (url) => shell.openExternal(url),
+        copy: (crop) => {
+          const image = nativeImage.createFromBuffer(crop);
+          if (image.isEmpty()) throw new Error('Could not copy the selected image');
+          clipboard.writeImage(image);
+        }
+      }, undefined, controller.signal);
+      if (result === 'browser' && win === overlay) closeOverlay();
+      return result;
+    } finally {
+      win.removeListener('closed', cancel);
+    }
   });
   ipcMain.on('sheet:close', () => closeSheet());
   ipcMain.on('text:copy', (_e, text: string) => {

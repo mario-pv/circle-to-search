@@ -1,6 +1,7 @@
 import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
-export async function browserSearch(png: Buffer, open: (url:string)=>Promise<void>) {
+export async function browserSearch(png: Buffer, open: (url:string)=>Promise<void>, signal?: AbortSignal) {
+ signal?.throwIfAborted();
  const token='/'+randomBytes(32).toString('hex');
  let used=false, host='';
  const server=createServer((req,res)=>{
@@ -13,5 +14,52 @@ export async function browserSearch(png: Buffer, open: (url:string)=>Promise<voi
  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
  const addr=server.address();if(!addr || typeof addr==='string')throw Error('No local port');
  host=`127.0.0.1:${addr.port}`;const timer=setTimeout(()=>server.close(),60000);timer.unref();server.once('close',()=>clearTimeout(timer));
- try{await open(`http://${host}${token}`);}catch(e){server.close();throw e;}
+ const stop = () => { server.close(); server.closeAllConnections(); };
+ signal?.addEventListener('abort',stop,{once:true});
+ try {
+   signal?.throwIfAborted();
+   await open(`http://${host}${token}`);
+ } catch (e) {
+   stop();
+   throw e;
+ } finally {
+   signal?.removeEventListener('abort', stop);
+ }
+}
+
+interface SearchDependencies {
+  probe: (signal: AbortSignal) => Promise<boolean>;
+  open: (url: string) => Promise<void>;
+  copy: (png: Buffer) => void;
+}
+
+async function bounded<T>(work: (signal: AbortSignal) => Promise<T>, ms: number, parent?: AbortSignal): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const timer = setTimeout(cancel, ms);
+  parent?.addEventListener('abort', cancel, { once: true });
+  try {
+    parent?.throwIfAborted();
+    return await Promise.race([
+      new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })),
+      work(controller.signal)
+    ]);
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener('abort', cancel);
+  }
+}
+
+export async function searchWithFallback(png: Buffer, deps: SearchDependencies, timeoutMs = 1500, signal?: AbortSignal) {
+  try {
+    if (await bounded(deps.probe, timeoutMs, signal)) {
+      await bounded((attempt) => browserSearch(png, deps.open, attempt), timeoutMs, signal);
+      return 'browser' as const;
+    }
+  } catch {
+    // A missing connection or stalled browser launch should not trap the overlay.
+  }
+  if (signal?.aborted) return 'cancelled' as const;
+  deps.copy(png);
+  return 'clipboard' as const;
 }
